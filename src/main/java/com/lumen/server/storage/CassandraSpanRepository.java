@@ -71,26 +71,34 @@ public class CassandraSpanRepository implements SpanRepository {
 
     // Sends every statement of every span without waiting, then waits for all of them once.
     @Override
-    public int saveAll(List<Span> spans) {
+    public List<Span> saveAll(List<Span> spans) {
+        List<Span> failed = new ArrayList<>();
+        List<Span> sent = new ArrayList<>(spans.size());
         List<CompletableFuture<Void>> pending = new ArrayList<>(spans.size());
         for (Span span : spans) {
-            CompletableFuture<?>[] futures = statementsFor(span).stream()
-                .map(stmt -> session.executeAsync(stmt).toCompletableFuture())
-                .toArray(CompletableFuture[]::new);
-            pending.add(CompletableFuture.allOf(futures));
-            saveServiceIfStale(span.getServiceName(), span.getStartTimeByNano() / 1_000_000);
-        }
-
-        int ok = 0;
-        for (CompletableFuture<Void> future : pending) {
             try {
-                future.join();
-                ok++;
+                CompletableFuture<?>[] futures = statementsFor(span).stream()
+                    .map(stmt -> session.executeAsync(stmt).toCompletableFuture())
+                    .toArray(CompletableFuture[]::new);
+                saveServiceIfStale(span.getServiceName(), span.getStartTimeByNano() / 1_000_000);
+                sent.add(span);
+                pending.add(CompletableFuture.allOf(futures));
             } catch (Exception e) {
+                // Could not even build/send this span: report it as failed, keep going with the rest
                 System.err.println("Span write failed: " + e.getMessage());
+                failed.add(span);
             }
         }
-        return ok;
+
+        for (int i = 0; i < pending.size(); i++) {
+            try {
+                pending.get(i).join();
+            } catch (Exception e) {
+                System.err.println("Span write failed: " + e.getMessage());
+                failed.add(sent.get(i));
+            }
+        }
+        return failed;
     }
 
     // The span insert, plus a trace_index insert if this is a root span.

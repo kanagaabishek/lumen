@@ -48,7 +48,7 @@ public class CassandraSpanRepositoryIT {
             batch.add(new Span("span-" + i, traceId, parent,"save-all-service", "op", now + i, now + i + 1_000_000, null, false));
         }
 
-        assertEquals(500, repository.saveAll(batch));
+        assertTrue(repository.saveAll(batch).isEmpty(), "no span should have failed");
         assertEquals(500, repository.findByTraceId(traceId).size());
         assertTrue(repository.findAllServices().contains("save-all-service"));
     }
