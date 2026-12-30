@@ -12,7 +12,7 @@ import com.lumen.server.storage.SpanRepository;
 public class SpanBatchWriter implements SmartLifecycle {
 
     private static final int BATCH_SIZE = 500;
-    private static final long IDLE_SLEEP_MS = 50;
+    private static final long IDLE_WAIT_MS = 100;
     private static final long JOIN_TIMEOUT_MS = 2000;
 
     private final SpanIngestionQueue ingestionQueue;
@@ -44,11 +44,10 @@ public class SpanBatchWriter implements SmartLifecycle {
     private void writeLoop() {
         while (running) {
             try {
-                List<Span> batch = ingestionQueue.drain(BATCH_SIZE);
+                // Blocks inside the queue while it is empty, wakes as soon as a span arrives
+                List<Span> batch = ingestionQueue.drain(BATCH_SIZE, IDLE_WAIT_MS);
 
                 if (batch.isEmpty()) {
-                    // Only wait when there is nothing to write
-                    Thread.sleep(IDLE_SLEEP_MS);
                     continue;
                 }
 
@@ -63,7 +62,7 @@ public class SpanBatchWriter implements SmartLifecycle {
                 // Never let the writer thread die; pause briefly so a down database doesn't cause a hot loop
                 System.err.println("Batch write failed: " + e.getMessage());
                 try {
-                    Thread.sleep(IDLE_SLEEP_MS);
+                    Thread.sleep(IDLE_WAIT_MS);
                 } catch (InterruptedException ie) {
                     Thread.currentThread().interrupt();
                     break;

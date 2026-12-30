@@ -26,7 +26,7 @@ public class CassandraSpanRepositoryIT {
 
     @Test
     public void testSaveAndFindByTraceId() {
-        Span span = new Span("test-trace-id", "test-span-id", null, "test-service", "test-operation", System.nanoTime(), System.nanoTime() + 1_000_000,null,false);
+        Span span = new Span("test-span-id", "test-trace-id", null, "test-service", "test-operation", System.nanoTime(), System.nanoTime() + 1_000_000,null,false);
 
         repository.save(span);
 
@@ -44,7 +44,8 @@ public class CassandraSpanRepositoryIT {
         List<Span> batch = new ArrayList<>();
         for (int i = 0; i < 500; i++) {
             String parent = i == 0 ? null : "span-0";
-            batch.add(new Span(traceId, "span-" + i, parent, "save-all-service", "op", now + i, now + i + 1_000_000, null, false));
+            // Span constructor order is (spanId, traceId, ...)
+            batch.add(new Span("span-" + i, traceId, parent,"save-all-service", "op", now + i, now + i + 1_000_000, null, false));
         }
 
         assertEquals(500, repository.saveAll(batch));
