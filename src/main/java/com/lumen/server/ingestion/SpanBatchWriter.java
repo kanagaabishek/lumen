@@ -1,6 +1,8 @@
 package com.lumen.server.ingestion;
 
+import java.util.ArrayList;
 import java.util.List;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
 import com.lumen.server.domain.Span;
@@ -9,45 +11,62 @@ import com.lumen.server.storage.SpanRepository;
 @Component
 public class SpanBatchWriter implements SmartLifecycle {
 
+    private static final int BATCH_SIZE = 500;
+    private static final long IDLE_SLEEP_MS = 50;
+    private static final long JOIN_TIMEOUT_MS = 2000;
+
     private final SpanIngestionQueue ingestionQueue;
     private final SpanRepository repository;
+    private final int writerThreads;
+    private final List<Thread> threads = new ArrayList<>();
     private volatile boolean running = false;
-    private Thread writerThread;
 
     public SpanBatchWriter(SpanIngestionQueue ingestionQueue,
-                           SpanRepository repository) {
+                           SpanRepository repository,
+                           @Value("${lumen.writer.threads:2}") int writerThreads) {
         this.ingestionQueue = ingestionQueue;
         this.repository = repository;
+        this.writerThreads = writerThreads;
     }
 
     @Override
     public void start() {
         running = true;
-        writerThread = new Thread(this::writeLoop, "span-batch-writer");
-        writerThread.setDaemon(true);
-        writerThread.start();
-        System.out.println("SpanBatchWriter started");
+        for (int i = 0; i < writerThreads; i++) {
+            Thread t = new Thread(this::writeLoop, "span-batch-writer-" + i);
+            t.setDaemon(true);
+            t.start();
+            threads.add(t);
+        }
+        System.out.println("SpanBatchWriter started with " + writerThreads + " threads");
     }
 
     private void writeLoop() {
         while (running) {
             try {
-                // drain up to 500 spans
-                List<Span> batch = ingestionQueue.drain(500);
+                List<Span> batch = ingestionQueue.drain(BATCH_SIZE);
 
-                if (!batch.isEmpty()) {
-                    for (Span span : batch) {
-                        repository.save(span);
-                    }
-                    System.out.println("Wrote batch of: " + batch.size());
+                if (batch.isEmpty()) {
+                    // Only wait when there is nothing to write
+                    Thread.sleep(IDLE_SLEEP_MS);
+                    continue;
                 }
-                Thread.sleep(100);
+
+                int written = 0;
+                for (Span span : batch) {
+                    try {
+                        repository.save(span);
+                        written++;
+                    } catch (Exception e) {
+                        // One bad span must not lose the rest of the batch
+                        System.err.println("Span write failed: " + e.getMessage());
+                    }
+                }
+                System.out.println("Wrote batch of: " + written + "/" + batch.size());
 
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 break;
-            } catch (Exception e) {
-                System.err.println("Batch write failed: " + e.getMessage());
             }
         }
     }
@@ -55,9 +74,18 @@ public class SpanBatchWriter implements SmartLifecycle {
     @Override
     public void stop() {
         running = false;
-        if (writerThread != null) {
-            writerThread.interrupt();
+        for (Thread t : threads) {
+            t.interrupt();
         }
+        for (Thread t : threads) {
+            try {
+                t.join(JOIN_TIMEOUT_MS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        threads.clear();
     }
 
     @Override
