@@ -5,6 +5,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import com.lumen.server.ingestion.SpanBatchWriter;
 import com.lumen.server.ingestion.SpanIngestionQueue;
 
 @RestController
@@ -12,9 +13,11 @@ import com.lumen.server.ingestion.SpanIngestionQueue;
 public class MetricsController {
 
     private final SpanIngestionQueue ingestionQueue;
+    private final SpanBatchWriter batchWriter;
 
-    public MetricsController(SpanIngestionQueue ingestionQueue) {
+    public MetricsController(SpanIngestionQueue ingestionQueue, SpanBatchWriter batchWriter) {
         this.ingestionQueue = ingestionQueue;
+        this.batchWriter = batchWriter;
     }
 
     @GetMapping("/metrics")
@@ -23,6 +26,8 @@ public class MetricsController {
         metrics.put("queue_depth", ingestionQueue.getQueueDepth());
         metrics.put("spans_dropped_total", ingestionQueue.getDroppedCount());
         metrics.put("spans_ingested_total", ingestionQueue.getIngestedCount());
+        metrics.put("spans_written_total", batchWriter.getWrittenCount());
+        metrics.put("spans_write_failed_total", batchWriter.getFailedCount());
         return ResponseEntity.ok(metrics);
     }
 

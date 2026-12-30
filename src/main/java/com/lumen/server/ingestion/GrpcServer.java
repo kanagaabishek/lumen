@@ -8,6 +8,7 @@ import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.util.concurrent.TimeUnit;
 
 @Component
 public class GrpcServer implements SmartLifecycle {
@@ -43,6 +44,12 @@ public class GrpcServer implements SmartLifecycle {
     public void stop() {
         if (server != null) {
             server.shutdown();
+            try {
+                // Wait for in-flight RPCs so no span is queued after stop() returns
+                server.awaitTermination(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
             running = false;
             System.out.println("gRPC server stopped");
         }

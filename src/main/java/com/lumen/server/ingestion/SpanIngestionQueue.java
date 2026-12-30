@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.springframework.stereotype.Component;
 
@@ -21,20 +22,22 @@ public class SpanIngestionQueue {
     }
 
     public boolean offer(Span span) {
-        if(queue.size() >= 10_000) {
-            droppedCount.incrementAndGet();
-            return false;
-        }
-        boolean result = queue.offer(span);
-        if (result) {
+        if (queue.offer(span)) {
             ingestedCount.incrementAndGet();
+            return true;
         }
-        return result;
+        droppedCount.incrementAndGet();
+        return false;
     }
 
-    public List<Span> drain(int maxBatch) {
+    // Waits up to timeoutMs for the first span, then takes whatever else is already queued.
+    public List<Span> drain(int maxBatch, long timeoutMs) throws InterruptedException {
         List<Span> batch = new ArrayList<>(maxBatch);
-        queue.drainTo(batch, maxBatch);
+        Span first = queue.poll(timeoutMs, TimeUnit.MILLISECONDS);
+        if (first != null) {
+            batch.add(first);
+            queue.drainTo(batch, maxBatch - 1);
+        }
         return batch;
     }
 
