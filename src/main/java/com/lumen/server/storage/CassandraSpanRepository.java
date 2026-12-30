@@ -4,6 +4,8 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 
 import com.datastax.oss.driver.api.core.CqlSession;
 import com.datastax.oss.driver.api.core.cql.BoundStatement;
@@ -25,6 +27,9 @@ public class CassandraSpanRepository implements SpanRepository {
     private final PreparedStatement findByServiceBucket;
     private final PreparedStatement insertService;
     private final PreparedStatement findAllServices;
+
+    private static final long SERVICE_WRITE_INTERVAL_MS = 60_000;
+    private final Map<String, Long> lastServiceWrite = new ConcurrentHashMap<>();
 
     public CassandraSpanRepository(CqlSession session) {
         this.session = session;
@@ -58,6 +63,39 @@ public class CassandraSpanRepository implements SpanRepository {
 
     @Override
     public void save(Span span) {
+        for (BoundStatement stmt : statementsFor(span)) {
+            session.execute(stmt);
+        }
+        saveServiceIfStale(span.getServiceName(), span.getStartTimeByNano() / 1_000_000);
+    }
+
+    // Sends every statement of every span without waiting, then waits for all of them once.
+    @Override
+    public int saveAll(List<Span> spans) {
+        List<CompletableFuture<Void>> pending = new ArrayList<>(spans.size());
+        for (Span span : spans) {
+            CompletableFuture<?>[] futures = statementsFor(span).stream()
+                .map(stmt -> session.executeAsync(stmt).toCompletableFuture())
+                .toArray(CompletableFuture[]::new);
+            pending.add(CompletableFuture.allOf(futures));
+            saveServiceIfStale(span.getServiceName(), span.getStartTimeByNano() / 1_000_000);
+        }
+
+        int ok = 0;
+        for (CompletableFuture<Void> future : pending) {
+            try {
+                future.join();
+                ok++;
+            } catch (Exception e) {
+                System.err.println("Span write failed: " + e.getMessage());
+            }
+        }
+        return ok;
+    }
+
+    // The span insert, plus a trace_index insert if this is a root span.
+    private List<BoundStatement> statementsFor(Span span) {
+        List<BoundStatement> statements = new ArrayList<>(2);
         Map<String, String> attributes = span.getAttributes() != null ? span.getAttributes() : new HashMap<>();
 
         BoundStatement boundSpan = insertSpan.bind()
@@ -72,8 +110,7 @@ public class CassandraSpanRepository implements SpanRepository {
             .setMap("attributes", attributes, String.class, String.class)
             .setBoolean("has_error", span.isHasError());
 
-        // Always execute the span insert first
-        session.execute(boundSpan);
+        statements.add(boundSpan);
 
         // Write to trace_index if this is a root span
         if (span.getParentSpanId() == null || span.getParentSpanId().isEmpty()) {
@@ -88,10 +125,21 @@ public class CassandraSpanRepository implements SpanRepository {
                 .setBoolean("has_error", span.isHasError())
                 .setString("root_operation", span.getOperationName());
 
-            session.execute(boundIndex);
+            statements.add(boundIndex);
         }
 
-        saveService(span.getServiceName(), span.getStartTimeByNano() / 1_000_000);
+        return statements;
+    }
+
+    // The services table only needs one row per service, so skip the write
+    // if this service was already written recently.
+    private void saveServiceIfStale(String serviceName, long timestampMs) {
+        long now = System.currentTimeMillis();
+        Long last = lastServiceWrite.get(serviceName);
+        if (last == null || now - last > SERVICE_WRITE_INTERVAL_MS) {
+            saveService(serviceName, timestampMs);
+            lastServiceWrite.put(serviceName, now);
+        }
     }
 
     @Override

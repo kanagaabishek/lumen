@@ -6,6 +6,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import com.datastax.oss.driver.api.core.CqlSession;
+import com.datastax.oss.driver.api.core.config.DefaultDriverOption;
+import com.datastax.oss.driver.api.core.config.DriverConfigLoader;
 import org.springframework.beans.factory.annotation.Value;
 
 @Configuration
@@ -59,6 +61,12 @@ public class CassandraConfig {
             .addContactPoint(new InetSocketAddress(contactPoints, port))
             .withLocalDatacenter(dc)
             .withKeyspace("lumen")  // keyspace now exists
+            // Async batch writes can have thousands of requests in flight: cap them in the driver
+            .withConfigLoader(DriverConfigLoader.programmaticBuilder()
+                .withString(DefaultDriverOption.REQUEST_THROTTLER_CLASS, "ConcurrencyLimitingRequestThrottler")
+                .withInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_CONCURRENT_REQUESTS, 256)
+                .withInt(DefaultDriverOption.REQUEST_THROTTLER_MAX_QUEUE_SIZE, 10_000)
+                .build())
             .build();
     }
 }

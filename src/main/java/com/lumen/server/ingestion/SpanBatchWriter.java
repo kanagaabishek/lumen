@@ -52,21 +52,22 @@ public class SpanBatchWriter implements SmartLifecycle {
                     continue;
                 }
 
-                int written = 0;
-                for (Span span : batch) {
-                    try {
-                        repository.save(span);
-                        written++;
-                    } catch (Exception e) {
-                        // One bad span must not lose the rest of the batch
-                        System.err.println("Span write failed: " + e.getMessage());
-                    }
-                }
+                // saveAll isolates failures per span, so one bad span does not lose the rest
+                int written = repository.saveAll(batch);
                 System.out.println("Wrote batch of: " + written + "/" + batch.size());
 
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 break;
+            } catch (Exception e) {
+                // Never let the writer thread die; pause briefly so a down database doesn't cause a hot loop
+                System.err.println("Batch write failed: " + e.getMessage());
+                try {
+                    Thread.sleep(IDLE_SLEEP_MS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
             }
         }
     }

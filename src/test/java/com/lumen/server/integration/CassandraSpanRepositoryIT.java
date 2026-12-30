@@ -1,5 +1,8 @@
 package com.lumen.server.integration;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -32,5 +35,20 @@ public class CassandraSpanRepositoryIT {
         assertEquals(1, spans.size());
         assertEquals("test-span-id", spans.get(0).getSpanId());
         assertEquals("test-service", spans.get(0).getServiceName());
+    }
+
+    @Test
+    public void testSaveAll() {
+        String traceId = "save-all-trace-" + System.nanoTime();
+        long now = System.nanoTime();
+        List<Span> batch = new ArrayList<>();
+        for (int i = 0; i < 500; i++) {
+            String parent = i == 0 ? null : "span-0";
+            batch.add(new Span(traceId, "span-" + i, parent, "save-all-service", "op", now + i, now + i + 1_000_000, null, false));
+        }
+
+        assertEquals(500, repository.saveAll(batch));
+        assertEquals(500, repository.findByTraceId(traceId).size());
+        assertTrue(repository.findAllServices().contains("save-all-service"));
     }
 }
